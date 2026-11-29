@@ -1,4 +1,4 @@
-// Twitch Lurker Pro - Content Script (v1.1.0 - Legitimate Lurker Suite)
+// Twitch Lurker Pro - Content Script (v1.1.1 - Scudo Editor-Mod Anti-Raid Totale)
 (function () {
   'use strict';
 
@@ -14,7 +14,7 @@
   let errorFirstSeenAt = 0;
   let isLurkModeActive = localStorage.getItem('tlp_lurk_mode_active') === '1';
 
-  console.log('[Twitch Lurker Pro v1.1.0] Avviato (Auto-Points + Anti-Raid + Auto-Recovery #2000/#3000/#4000 + Lurk Mode).');
+  console.log('[Twitch Lurker Pro v1.1.1] Avviato (Scudo Editor-Mod Anti-Raid Totale + Auto-Points + Auto-Recovery #2000/#3000/#4000 + Lurk Mode).');
 
   function activateRaidLock(reason, resetFullTimer = false) {
     const now = Date.now();
@@ -40,7 +40,31 @@
   }
 
   function isRaidActionButtonText(text) {
-    return /\b(raid|unraid|annulla|cancel|leave|abbandona|esci|avvia)\b/i.test(text || '');
+    return /\b(raid|unraid|raiding|annulla|cancel|leave|abbandona|esci|avvia|partecipa|join)\b/i.test(text || '');
+  }
+
+  // Controlla se il bottone o uno dei suoi 4 contenitori genitori contiene riferimenti a un Raid (+250, Raid, Annulla, Avvia)
+  function hasRaidContextInAncestors(el) {
+    let curr = el;
+    for (let depth = 0; depth < 5 && curr && curr !== document.body; depth++) {
+      if (curr.classList && (curr.classList.contains('stream-chat') || curr.classList.contains('chat-room'))) break;
+      const attrText = (
+        (curr.getAttribute && (curr.getAttribute('data-test-selector') || '')) + ' ' +
+        (curr.getAttribute && (curr.getAttribute('data-a-target') || '')) + ' ' +
+        (curr.getAttribute && (curr.getAttribute('aria-label') || '')) + ' ' +
+        (typeof curr.className === 'string' ? curr.className : '')
+      ).toLowerCase();
+      if (attrText.includes('raid')) return true;
+
+      if (!curr.querySelector || !curr.querySelector('[data-a-target="chat-scroller"], .chat-scrollable-area__message-container, [role="log"]')) {
+        const txt = (curr.textContent || '').toLowerCase();
+        if (/\b(raid|unraid|raiding|annulla|cancel|avvia ora|raid now|abbandona)\b|\+250\b/i.test(txt)) {
+          return true;
+        }
+      }
+      curr = curr.parentElement;
+    }
+    return false;
   }
 
   // Verifica se un elemento è il bottone di ripristino errore dentro il player video (mai nella chat)
@@ -52,19 +76,36 @@
     return Boolean(gate && inPlayer);
   }
 
-  // Verifica se un elemento si trova nella zona bassa sotto la lista dei messaggi della chat
-  function isElementBelowChatMessages(el) {
+  // Verifica se un elemento si trova nella barra punti in fondo alla chat (SOTTO i messaggi e SOTTO l'inizio della casella di input chat)
+  function isElementInBottomPointsToolbar(el) {
     if (!el) return false;
     const rect = el.getBoundingClientRect();
-    if (rect.height === 0 || rect.top < window.innerHeight * 0.60) return false;
+    if (rect.height === 0 || rect.top < window.innerHeight * 0.55) return false;
 
     const scroller = document.querySelector('[data-a-target="chat-scroller"], .chat-scrollable-area__message-container, [role="log"]');
     if (scroller) {
       const scrollerRect = scroller.getBoundingClientRect();
-      if (scrollerRect.height > 0 && rect.top < scrollerRect.bottom - 45) {
+      if (scrollerRect.height > 0 && rect.top < scrollerRect.bottom - 35) {
         return false;
       }
     }
+
+    const inputBox = document.querySelector('[data-a-target="chat-input"]');
+    if (inputBox) {
+      const inputRect = inputBox.getBoundingClientRect();
+      if (inputRect.height > 0 && rect.top < inputRect.top - 6) {
+        return false;
+      }
+    }
+
+    const sendBtn = document.querySelector('[data-a-target="chat-send-button"]');
+    if (sendBtn) {
+      const sendRect = sendBtn.getBoundingClientRect();
+      if (sendRect.height > 0 && Math.abs(rect.top - sendRect.top) > 65) {
+        return false;
+      }
+    }
+
     return true;
   }
 
@@ -75,7 +116,7 @@
         const target = e.target && e.target.closest ? e.target.closest('button, [role="button"]') : null;
 
         // 1. Se è un clic automatico (!e.isTrusted), consenti SOLO:
-        //    - il bauletto punti in fondo alla chat (privo di parole e sotto i messaggi)
+        //    - il bauletto punti nella barra in fondo alla chat (privo di parole, fuori da contesti Raid e sotto la casella input)
         //    - oppure il bottone di ripristino crash dentro il player video (#2000/#3000/#4000)
         if (!e.isTrusted && target) {
           if (isPlayerErrorRetryButton(target) && !isRaidActive()) {
@@ -86,7 +127,13 @@
           const fullText = (visibleText + ' ' + (target.getAttribute('aria-label') || '')).toLowerCase();
           const hasSuspiciousVisibleWords = /[a-zA-Z]{3,}/.test(visibleText);
 
-          if (!isElementBelowChatMessages(target) || hasSuspiciousVisibleWords || isRaidActionButtonText(fullText) || isRaidActive()) {
+          if (
+            !isElementInBottomPointsToolbar(target) ||
+            hasSuspiciousVisibleWords ||
+            isRaidActionButtonText(fullText) ||
+            hasRaidContextInAncestors(target) ||
+            isRaidActive()
+          ) {
             e.stopImmediatePropagation();
             e.stopPropagation();
             e.preventDefault();
@@ -120,7 +167,6 @@
   let isCollapsed = localStorage.getItem('tlp_badge_collapsed') === '1';
   let latestUpdate = null; // { version, url }
 
-  // Applica o rimuove la qualità 160p e mantiene l'audio del player attivo (mentre la scheda del browser è mutata)
   function applyLurkQuality(enable) {
     try {
       isLurkModeActive = Boolean(enable);
@@ -133,7 +179,6 @@
         }
         localStorage.setItem('video-quality', '{"default":"160p30"}');
 
-        // Assicura che il player HTML5 non sia mutato (la scheda browser è già silenziata via chrome.tabs.update)
         const video = document.querySelector('video');
         if (video) {
           video.muted = false;
@@ -184,7 +229,7 @@
 
     const extVer = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest)
       ? chrome.runtime.getManifest().version
-      : '1.1.0';
+      : '1.1.1';
 
     if (isCollapsed) {
       badge.innerHTML = `<span title="Twitch Lurker Pro v${extVer} - Clicca per mostrare (Alt+B)" style="cursor:pointer; font-size:13px;">💎</span>${lurkHtml}${raidHtml}${updateHtml}`;
@@ -377,37 +422,41 @@
     return false;
   }
 
-  // Rileva il banner di Raid nella fascia alta della chat (escludendo i messaggi scritti dagli utenti in chat)
+  // Rileva il banner o scheda di Raid ovunque nella colonna chat (sia in alto che sopra la casella input o in Mod View),
+  // escludendo solo i messaggi scritti dagli spettatori dentro la lista messaggi della chat
   function detectRaidBannerInDom() {
     try {
       const isInsideChatMessages = (el) =>
-        el.closest('[data-a-target="chat-scroller"], .chat-scrollable-area__message-container, [role="log"]') ||
+        el.closest('[data-a-target="chat-scroller"], .chat-scrollable-area__message-container, [role="log"], .chat-line__message') ||
         el.querySelector('[data-a-target="chat-scroller"], .chat-scrollable-area__message-container, [role="log"]');
 
-      const specificRaidEls = document.querySelectorAll('[data-test-selector*="raid" i], [data-a-target*="raid" i], [class*="raid-banner" i]');
+      const specificRaidEls = document.querySelectorAll('[data-test-selector*="raid" i], [data-a-target*="raid" i], [class*="raid-banner" i], [class*="raid" i]');
       for (const el of specificRaidEls) {
+        if (el.id === 'tlp-badge-v2' || el.closest('#tlp-badge-v2')) continue;
         if (isInsideChatMessages(el)) continue;
         const rect = el.getBoundingClientRect();
-        if (rect.height > 15 && rect.top >= 0 && rect.top < 320) {
+        if (rect.height > 10 && rect.width > 10) {
           return true;
         }
       }
 
       const chatRoom = document.querySelector('.stream-chat, .chat-room, .channel-root__right-column');
       if (chatRoom) {
-        const buttons = chatRoom.querySelectorAll('button, [role="button"]');
-        for (const btn of buttons) {
-          if (btn.id === 'tlp-badge-v2' || btn.closest('#tlp-badge-v2')) continue;
-          if (isInsideChatMessages(btn)) continue;
+        const uiNodes = chatRoom.querySelectorAll('button, [role="button"], [role="region"], [role="alert"], [role="status"], .chat-room__notifications > *');
+        for (const node of uiNodes) {
+          if (node.id === 'tlp-badge-v2' || node.closest('#tlp-badge-v2')) continue;
+          if (isInsideChatMessages(node)) continue;
 
-          const rect = btn.getBoundingClientRect();
-          if (rect.height === 0 || rect.top < 0 || rect.top > 320) continue;
+          const rect = node.getBoundingClientRect();
+          if (rect.height === 0 || rect.width === 0) continue;
 
-          const visibleTxt = (btn.textContent || '').trim().toLowerCase();
-          const fullTxt = (visibleTxt + ' ' + (btn.getAttribute('aria-label') || '')).toLowerCase();
+          const visibleTxt = (node.textContent || '').trim().toLowerCase();
+          const fullTxt = (visibleTxt + ' ' + (node.getAttribute('aria-label') || '')).toLowerCase();
 
-          if (/^(annulla|cancel|avvia ora|raid now|abbandona|leave)$/i.test(visibleTxt) ||
-              /\b(avvia ora|raid now|annulla raid|cancel raid|abbandona il raid|leave raid|unraid)\b/i.test(fullTxt)) {
+          if (
+            /\b(raid|unraid|raiding|avvia ora|raid now|annulla raid|cancel raid|abbandona il raid|leave raid)\b/i.test(fullTxt) ||
+            /^(annulla|cancel|avvia|abbandona|leave)\b/i.test(visibleTxt)
+          ) {
             return true;
           }
         }
@@ -455,7 +504,7 @@
     return Date.now() < raidPauseUntil;
   }
 
-  // Trova ESCLUSIVAMENTE il bauletto punti in fondo alla chat (scartando qualsiasi elemento sopra i messaggi o con parole nel bottone)
+  // Trova ESCLUSIVAMENTE il bauletto punti nella barra in fondo alla chat
   function findBonusButton() {
     try {
       const candidates = [];
@@ -492,13 +541,20 @@
       }
 
       for (const candidate of candidates) {
+        // 1. Il bauletto non contiene mai parole visibili di 3+ lettere (solo icona SVG o "+50")
         const visibleText = (candidate.textContent || '').trim();
         if (/[a-zA-Z]{3,}/.test(visibleText)) continue;
 
+        // 2. Né il bottone né i suoi contenitori genitori devono avere alcun riferimento a Raid / Annulla / Avvia / +250
         const fullText = (visibleText + ' ' + (candidate.getAttribute('aria-label') || '')).toLowerCase();
         if (isRaidActionButtonText(fullText)) continue;
+        if (hasRaidContextInAncestors(candidate)) {
+          activateRaidLock('icona bonus dentro banner raid');
+          return null;
+        }
 
-        if (!isElementBelowChatMessages(candidate)) continue;
+        // 3. Deve trovarsi nella barra inferiore sotto la casella "Invia un messaggio", sulla riga del tasto Chat
+        if (!isElementInBottomPointsToolbar(candidate)) continue;
 
         return candidate;
       }
@@ -539,7 +595,6 @@
         errorFirstSeenAt = now;
         console.warn(`[Twitch Lurker Pro] ⚠️ Rilevato crash player Twitch (${gateText.slice(0, 60)})! Tentativo di ripristino...`);
 
-        // 1. Prova prima il pulsante nativo di ricarica dentro l'overlay del player video
         const retryBtn = gate.querySelector('button');
         if (retryBtn && isPlayerErrorRetryButton(retryBtn)) {
           retryBtn.click();
@@ -547,7 +602,6 @@
         }
       }
 
-      // 2. Se l'errore persiste per più di 7 secondi, ricarica la pagina (con cooldown di 35s per evitare loop)
       if (now - errorFirstSeenAt > 7000) {
         const lastReload = parseInt(sessionStorage.getItem('tlp_last_player_reload') || '0', 10);
         if (now - lastReload > PLAYER_RELOAD_COOLDOWN_MS) {
@@ -563,6 +617,7 @@
   function triggerClick(target) {
     if (!target || isRaidActive()) return;
     const btn = target.closest('button') || target.closest('[role="button"]') || target;
+    if (hasRaidContextInAncestors(btn) || !isElementInBottomPointsToolbar(btn)) return;
     try {
       const rect = btn.getBoundingClientRect();
       const evt = {
